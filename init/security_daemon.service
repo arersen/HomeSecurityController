@@ -1,6 +1,6 @@
 [Unit]
 Description=Home Security Controller access-control daemon
-Documentation=https://github.com/jambyl/HomeSecurityController
+Documentation=https://github.com/arersen/HomeSecurityController
 After=basic.target
 # не крутити рестарти нескінченно, якщо немає заліза (SPI/GPIO)
 StartLimitIntervalSec=60
@@ -8,6 +8,10 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
+# не root: доступ до /dev/spidev0.0, /dev/i2c-1, /dev/gpiochip0, /dev/watchdog —
+# через групу security (udev-правило: SUBSYSTEM=="spidev|i2c-dev|gpio|watchdog", GROUP="security", MODE="0660")
+User=security
+Group=security
 # шляхи бази карток і журналу (демон їх читає зі змінних оточення)
 Environment=SECURITY_CARDS_DB=/etc/security_daemon/cards.db
 Environment=SECURITY_LOG=/var/lib/security_daemon/security.log
