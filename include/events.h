@@ -34,6 +34,8 @@ typedef enum {
 	EV_DB_RELOAD,
 	EV_SENSOR,
 	EV_ERROR,
+	EV_OVERHEAT,          /* температура вище порогу -> тривога */
+	EV_ALARM_OFF,         /* тривогу знято дозволеною карткою */
 	EV_TYPE_COUNT
 } event_type_t;
 

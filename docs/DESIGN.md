@@ -79,12 +79,18 @@ RC522 і SHT3x живляться від 3.3 V. GPIO керуються з users
 
 ```
    LOCKED ──(дозволена картка)──► UNLOCKED ──(рух)──► PASSING ──(рух зник)──► LOCKED
-   (червоний)   зелений + 1 біп   (зелений)  жовтий   (жовтий)  червоний + біп
+   (armed,      зелений + 1 біп   (disarmed) жовтий   (жовтий)  червоний + біп
+    червоний)
      │
      ├─ невідома картка ──► 10 біпів (відмова), лишається LOCKED
-     └─ рух без картки >2с ─► 10 біпів (тривога)
+     └─ рух без картки >2с ─► ALARM ──(лише дозволена картка)──► LOCKED
+                              (червоний блимає,      ALARM_OFF, 2 біпи
+                               сирена без зупинки)
+   будь-який стан ── SHT3x: T > 50 °C ──► ALARM (OVERHEAT)
 ```
 
+- **ALARM** — справжній стан, а не одноразовий сигнал: сирена (200/200 мс) і блимання тривають,
+  доки не прикладуть **дозволену** картку (`ALARM_OFF`); чужа картка → `DENIED`, тривога триває.
 - **UNLOCKED** має таймаут (15 с): якщо ніхто не пройшов — знову LOCKED.
 - **PASSING** завершується з антидребезгом (рух відсутній ≥1.2 с).
 - Зумер неблокуючий (FSM із тіканням у головному циклі), тож під час тривоги
@@ -118,7 +124,11 @@ stdout (під systemd → journald; під BusyBox — файл).
 ## 8. Перепустки та безпека
 
 - Список дозволених UID — у файлі (`/etc/security_daemon/cards.db`), атомарний
-  запис (tmp+rename), права `0600`, тека `0700` (лише root). Команди `--enroll`/`--remove`/`--list`.
+  запис (tmp+fsync+rename), права `0600`, тека `0700` — власник `security`.
+- **Демон працює не від root**, а від системного користувача `security`
+  (`start-stop-daemon -c security`). Доступ до заліза — через групу: init-скрипт при кожному
+  старті ставить `root:security 0660` на `/dev/spidev0.0`, `/dev/i2c-1`, `/dev/gpiochip0`,
+  `/dev/watchdog` (devtmpfs без mdev створює їх як `root 0600`). Команди `--enroll`/`--remove`/`--list`.
 - **Гаряче перечитування** по `SIGHUP` — без перезапуску сервісу.
 - Обмеження (чесно): UID MIFARE клонується «magic»-картками, а телефони дають
   випадковий UID. Для реального доступу надійніше перевіряти секрет у секторі
@@ -135,8 +145,9 @@ stdout (під systemd → journald; під BusyBox — файл).
   `cmdline.txt` вказує на p2. Ланцюжок: EEPROM-bootloader Pi 5 → `config.txt` → `Image`
   (Buildroot) + `bcm2712-rpi-5-b.dtb` → rootfs Buildroot → BusyBox init.
   Перевірка — `docs/BUILD.md`, розд. 1.3.
-- **Зміни Device Tree**: `dtparam=spi=on`, `dtparam=i2c_arm=on` (вмикають
-  `/dev/spidev0.0` та `/dev/i2c-1`). Власний `.dtbo` не потрібен — периферія стандартна.
+- **Зміни Device Tree**: власний overlay `dts/hsc-overlay.dts` → `hsc.dtbo`
+  (`dtoverlay=hsc` у `config.txt`): `&spi0 status=okay` → `/dev/spidev0.0`,
+  `&i2c_arm status=okay, 100 кГц` → `/dev/i2c-1`. Еквівалент — `dtparam=spi=on`, `dtparam=i2c_arm=on`.
 - **Сервіс**: init = BusyBox → `init/S99security-daemon` (автозапуск через `rcS`;
   `start|stop|restart|reload|status`). Для systemd-образу є еквівалентний `security_daemon.service`.
 - **Watchdog** (`core/watchdog`): демон відкриває `/dev/watchdog` (драйвер `bcm2835-wdt`, таймаут

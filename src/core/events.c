@@ -190,6 +190,8 @@ const char *event_type_name(event_type_t t)
 	case EV_DB_RELOAD:      return "DB_RELOAD";
 	case EV_SENSOR:         return "SENSOR";
 	case EV_ERROR:          return "ERROR";
+	case EV_OVERHEAT:       return "OVERHEAT";
+	case EV_ALARM_OFF:      return "ALARM_OFF";
 	case EV_TYPE_COUNT:     break;
 	}
 	return "UNKNOWN";

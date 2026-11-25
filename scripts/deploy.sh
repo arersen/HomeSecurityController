@@ -47,7 +47,7 @@ if [ -n "$LIB" ] && [ -f "$LIB" ]; then
 	soname=$(printf '%s' "$name" | sed -E 's/^(lib[^.]+\.so\.[0-9]+).*/\1/')
 	say "install /usr/lib/$name (+ $soname)"
 	put "$LIB" "/usr/lib/$name"
-	rsh "ln -sf $name /usr/lib/$soname"
+	rsh "chmod 0755 /usr/lib/$name && ln -sf $name /usr/lib/$soname"   # читабельна для не-root демона
 fi
 
 say "sync clock from host ($(date -u '+%Y-%m-%d %H:%M:%S') UTC)"

@@ -6,11 +6,14 @@
 # "необхідні зміни DT": вони вмикають потрібні вузли й створюють /dev/*.
 # Власний .dtbo-overlay НЕ потрібен, бо вся периферія стандартна.
 
-# --- SPI0 -> /dev/spidev0.0 : RFID RC522 ---
-dtparam=spi=on
+# Власний overlay проєкту (dts/hsc-overlay.dts -> /boot/overlays/hsc.dtbo):
+#   fragment@0: &spi0    status=okay        -> /dev/spidev0.0 : RFID RC522 (CE0)
+#   fragment@1: &i2c_arm status=okay, 100k  -> /dev/i2c-1     : SHT3x @0x44 (GPIO2/3)
+dtoverlay=hsc
 
-# --- I2C1 -> /dev/i2c-1 (GPIO2=SDA пін3, GPIO3=SCL пін5) : SHT3x ---
-dtparam=i2c_arm=on
+# Еквівалент без власного overlay (так було раніше):
+#dtparam=spi=on
+#dtparam=i2c_arm=on
 # за потреби понизити частоту шини (довгі дроти на бредборді):
 #dtparam=i2c_arm_baudrate=100000
 

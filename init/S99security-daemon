@@ -17,6 +17,9 @@ STDERR_LOG="/var/lib/security_daemon/stderr.log"
 # апаратний watchdog: завис/упав демон -> reboot -> цей скрипт знову його підніме
 export SECURITY_WATCHDOG="/dev/watchdog"
 
+RUN_USER="security"
+DEVICES="/dev/spidev0.0 /dev/i2c-1 /dev/gpiochip0 ${SECURITY_WATCHDOG}"
+
 # Годинник: у Pi 5 без батарейки RTC і без мережі час після старту = 1970.
 # Пробуємо RTC, далі (у фоні) NTP — лише якщо в образі є ntpd (у поточному BusyBox
 # аплет не ввімкнений, тож блок пропускається) і є інтернет. Помилки не критичні.
@@ -28,15 +31,38 @@ sync_clock() {
 	fi
 }
 
+# Демон працює НЕ від root, а від системного користувача ${RUN_USER}.
+# Доступ до заліза — через групу: devtmpfs створює /dev/* як root:root 0600
+# при кожному завантаженні (mdev немає), тому права виставляються тут, при старті.
+ensure_user() {
+	grep -q "^${RUN_USER}:" /etc/group  || addgroup -S "${RUN_USER}"
+	grep -q "^${RUN_USER}:" /etc/passwd || \
+		adduser -S -D -H -h /var/lib/security_daemon -s /bin/false -G "${RUN_USER}" "${RUN_USER}"
+}
+
+grant_access() {
+	for d in ${DEVICES}; do
+		[ -e "$d" ] || continue
+		chgrp "${RUN_USER}" "$d" && chmod 0660 "$d"   # rw для групи, інші — нічого
+	done
+	DB_DIR="$(dirname "${SECURITY_CARDS_DB}")"; LOG_DIR="$(dirname "${SECURITY_LOG}")"
+	chown -R "${RUN_USER}:${RUN_USER}" "${DB_DIR}" "${LOG_DIR}"
+	chmod 0700 "${DB_DIR}" "${LOG_DIR}"
+	[ -f "${SECURITY_CARDS_DB}" ] && chmod 0600 "${SECURITY_CARDS_DB}"
+}
+
 start() {
 	printf 'Starting %s: ' "${DAEMON}"
 	[ -x "${DAEMON_PATH}" ] || { echo "FAIL (${DAEMON_PATH} not found)"; return 1; }
 	mkdir -p "$(dirname "${SECURITY_LOG}")" "$(dirname "${SECURITY_CARDS_DB}")"
 	[ -e "${SECURITY_WATCHDOG}" ] || unset SECURITY_WATCHDOG
+	ensure_user
+	grant_access
 	sync_clock
 	# -b: демон foreground -> у фон; -m: створити pidfile. Через sh -c exec PID той самий,
 	# а stderr (помилки старту, яких ще нема в журналі) іде у файл, не в /dev/null.
-	start-stop-daemon -S -q -b -m -p "${PIDFILE}" -x /bin/sh -- \
+	# -c: запуск від ${RUN_USER} (setuid/setgid ще до exec демона)
+	start-stop-daemon -S -q -b -m -p "${PIDFILE}" -c "${RUN_USER}" -x /bin/sh -- \
 		-c "exec ${DAEMON_PATH} >/dev/null 2>>${STDERR_LOG}"
 	if [ $? -eq 0 ]; then echo "OK"; else echo "FAIL"; fi
 }
@@ -51,6 +77,9 @@ stop() {
 
 reload() {
 	printf 'Reloading %s (SIGHUP -> перечитати картки): ' "${DAEMON}"
+	# --remove/--enroll від root перезаписують cards.db (rename) як root:root —
+	# повертаємо власника, інакше демон не прочитає базу
+	grant_access
 	start-stop-daemon -K -s HUP -q -p "${PIDFILE}"
 	if [ $? -eq 0 ]; then echo "OK"; else echo "FAIL"; fi
 }

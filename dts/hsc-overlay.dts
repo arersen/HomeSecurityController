@@ -1,0 +1,27 @@
+// hsc-overlay.dts — Home Security Controller, Raspberry Pi 5
+// Вмикає шини проєкту замість dtparam=spi=on / dtparam=i2c_arm=on.
+// Збірка:  dtc -@ -I dts -O dtb -o hsc.dtbo hsc-overlay.dts
+// Встановлення: hsc.dtbo -> /boot/overlays/, у config.txt: dtoverlay=hsc
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2712";
+
+	/* SPI0 (RP1) -> /dev/spidev0.0: RFID RC522 на CE0 */
+	fragment@0 {
+		target = <&spi0>;
+		__overlay__ {
+			status = "okay";
+		};
+	};
+
+	/* I2C1 (GPIO2/GPIO3) -> /dev/i2c-1: SHT3x @ 0x44, 100 кГц */
+	fragment@1 {
+		target = <&i2c_arm>;
+		__overlay__ {
+			status = "okay";
+			clock-frequency = <100000>;
+		};
+	};
+};

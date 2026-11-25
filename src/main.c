@@ -89,11 +89,14 @@ static uint64_t now_ms(void)
 /* ============================================================
  *  Контроль доступу (неблокуючий кінцевий автомат)
  *
- *  LOCKED   — червоний. Відома картка -> зелений + короткий біп, UNLOCKED.
- *             Невідома картка -> 10 біпів (відмова).
- *             Рух без картки довше AC_INTRUSION_MS -> 10 біпів (тривога).
- *  UNLOCKED — зелений. Рух -> жовтий, PASSING. Таймаут -> знову LOCKED.
+ *  LOCKED   — (armed) червоний. Відома картка -> зелений + короткий біп, UNLOCKED.
+ *             Невідома картка -> 10 біпів (відмова), лишаємось LOCKED.
+ *             Рух без картки довше AC_INTRUSION_MS -> ALARM.
+ *  UNLOCKED — (disarmed) зелений. Рух -> жовтий, PASSING. Таймаут -> знову LOCKED.
  *  PASSING  — жовтий, поки є рух. Рух зник (антидребезг) -> червоний + біп, LOCKED.
+ *  ALARM    — червоний блимає, сирена без зупинки. Знімається ЛИШЕ дозволеною
+ *             карткою -> LOCKED. Чужа картка -> DENIED, тривога триває.
+ *  З будь-якого стану: температура SHT3x > AC_ALARM_TEMP_C -> ALARM (OVERHEAT).
  *
  *  Головний цикл не блокується: зумер грає через buzzer_ctl_tick, тож радар і
  *  зчитувач опитуються навіть під час сигналізації. SIGHUP перечитує базу.
@@ -112,8 +115,11 @@ static uint64_t now_ms(void)
 #define AC_WDT_TIMEOUT_S      10      /* апаратний watchdog: без «годування» стільки секунд -> reboot */
 #define AC_WDT_KICK_MS        1000    /* як часто годувати watchdog з головного циклу */
 #define AC_RC522_RETRY_MS     5000    /* сервіс без зчитувача: повторна спроба init */
+#define AC_ALARM_BEEP_MS      200     /* сирена в ALARM: 200 мс звук / 200 мс пауза */
+#define AC_ALARM_BLINK_MS     250     /* блимання червоного в ALARM */
+#define AC_ALARM_TEMP_C       50.0f   /* поріг перегріву -> ALARM */
 
-typedef enum { AC_LOCKED, AC_UNLOCKED, AC_PASSING } ac_state_t;
+typedef enum { AC_LOCKED, AC_UNLOCKED, AC_PASSING, AC_ALARM } ac_state_t;
 
 static void maybe_reload(card_store_t *store, const char *db, event_queue_t *q)
 {
@@ -140,6 +146,8 @@ int access_control(rc522_t *rfid, card_store_t *store, const char *db, event_que
 	int            have_sensor;
 	ac_state_t     state = AC_LOCKED;
 	uint64_t       unlock_ts = 0, last_motion_ts = 0, intrusion_ts = 0, last_card_poll = 0, last_sensor = 0, last_kick = 0;
+	uint64_t       last_blink = 0;
+	int            blink_on = 0;
 	char           uid[RC522_UID_STR_LEN];
 
 	if (buzzer_init(&buzzer_pin, BUZZER_GPIO_OFFSET) != GPIO_OK)
@@ -205,6 +213,13 @@ int access_control(rc522_t *rfid, card_store_t *store, const char *db, event_que
 				char d[EVENT_DETAIL_MAX];
 				snprintf(d, sizeof(d), "T=%.1fC RH=%.0f%%", (double)t, (double)h);
 				event_queue_emit(q, EV_SENSOR, NULL, NULL, d);
+				/* перегрів -> тривога з будь-якого стану (роль BME680 у ТЗ) */
+				if (t > AC_ALARM_TEMP_C && state != AC_ALARM) {
+					snprintf(d, sizeof(d), "T=%.1fC > %.0fC -> ALARM", (double)t, (double)AC_ALARM_TEMP_C);
+					event_queue_emit(q, EV_OVERHEAT, NULL, NULL, d);
+					state = AC_ALARM;
+					last_blink = 0;
+				}
 			} else {
 				event_queue_emit(q, EV_ERROR, NULL, NULL, "sht3x read failed");
 			}
@@ -244,9 +259,10 @@ int access_control(rc522_t *rfid, card_store_t *store, const char *db, event_que
 					if (intrusion_ts == 0) {
 						intrusion_ts = now;
 					} else if (now - intrusion_ts > AC_INTRUSION_MS) {
-						event_queue_emit(q, EV_INTRUSION, NULL, NULL, "рух без картки");
-						buzzer_ctl_start(&buzzer, AC_DENY_BEEPS, AC_BEEP_ON_MS, AC_BEEP_OFF_MS, now);
-						intrusion_ts = now;   /* ре-арм, поки рух триває */
+						event_queue_emit(q, EV_INTRUSION, NULL, NULL, "рух без картки -> ALARM");
+						intrusion_ts = 0;
+						state = AC_ALARM;     /* сирена й блимання — у case AC_ALARM */
+						last_blink = 0;
 					}
 				} else {
 					intrusion_ts = 0;
@@ -279,6 +295,40 @@ int access_control(rc522_t *rfid, card_store_t *store, const char *db, event_que
 				intrusion_ts = 0;
 				last_card_poll = now;   /* не зчитувати залишок проходу як нову картку */
 				state = AC_LOCKED;
+			}
+			break;
+
+		case AC_ALARM:
+			/* сирена: щойно патерн закінчився — запускаємо знову */
+			if (!buzzer_ctl_busy(&buzzer))
+				buzzer_ctl_start(&buzzer, 10, AC_ALARM_BEEP_MS, AC_ALARM_BEEP_MS, now);
+			/* червоний блимає */
+			if (now - last_blink >= AC_ALARM_BLINK_MS) {
+				last_blink = now;
+				blink_on = !blink_on;
+				traffic_light_set(&tl, blink_on ? TL_RED : TL_OFF);
+			}
+			/* зняти тривогу може лише дозволена картка */
+			if (now - last_card_poll >= AC_CARD_POLL_MS) {
+				rc522_card_t card;
+
+				last_card_poll = now;
+				if (rc522_read_card(rfid, &card, 0) == RC522_OK) {
+					const char *who = card_store_find(store, card.uid, card.uid_len);
+
+					rc522_uid_to_str(&card, uid, sizeof(uid));
+					if (who) {
+						event_queue_emit(q, EV_ALARM_OFF, uid, who, NULL);
+						buzzer_ctl_cancel(&buzzer);
+						traffic_light_set(&tl, TL_RED);
+						buzzer_ctl_start(&buzzer, 2, AC_SHORT_BEEP_MS, AC_BEEP_OFF_MS, now);
+						intrusion_ts = 0;
+						state = AC_LOCKED;
+					} else {
+						event_queue_emit(q, EV_ACCESS_DENIED, uid, NULL, "alarm active");
+					}
+					rc522_halt(rfid);
+				}
 			}
 			break;
 		}
